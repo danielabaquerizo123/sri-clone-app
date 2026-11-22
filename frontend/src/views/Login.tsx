@@ -1,3 +1,4 @@
+import { LegalFooter } from './LegalPages';
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import {
@@ -1022,6 +1023,7 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
           </div>
         </section>
       </main>
+      <LegalFooter />
     </div>
   );
 }
