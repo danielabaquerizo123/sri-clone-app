@@ -13,7 +13,6 @@ smtp.enviarCodigoRecuperacion=async params=>{
  if(liveRecipient&&live){assert.equal(realCount,0,'At most one real email');assert.equal(params.to,process.env.SMTP_USER);realCount++;await realSend(params);console.log('LIVE_SMTP_SEND_ACCEPTED: one private code sent to configured SMTP_USER');}
 };
 const codes=require('../dist/services/recovery-code.service');
-const captcha=require('../dist/services/recaptcha.service');
 const router=require('../dist/routes/auth.routes').default;
 const {requireAuth}=require('../dist/middlewares/auth.middleware');
 let api,web,browser;const ids=[];let originalFingerprint;
@@ -42,21 +41,12 @@ async function main(){
  let recentToken=tokens.find(Boolean);
  await prisma.contribuyente.update({where:{id:noEmail.id},data:{email:'failure@example.invalid'}});failSend=true;await assert.rejects(()=>codes.sendRecoveryCode(noEmail.ruc));failSend=false;row=await prisma.contribuyente.findUniqueOrThrow({where:{id:noEmail.id}});assert.equal(row.resetToken,null);await prisma.contribuyente.update({where:{id:noEmail.id},data:{email:null}});
  console.log('PASS: hashed private codes, 5-minute expiry, wrong/expired/locked/reused codes, concurrency, cooldown and SMTP failure cleanup');
- // Backend Google validation: no keys in production, invalid response/hostname and provider failure all fail closed.
- const savedSecret=process.env.RECAPTCHA_SECRET_KEY,savedHosts=process.env.RECAPTCHA_ALLOWED_HOSTNAMES;const savedFetch=global.fetch;
- const req={body:{captchaToken:'controlled-test-token'},socket:{remoteAddress:'127.0.0.1'},hostname:'localhost',get:()=>undefined};
- delete process.env.RECAPTCHA_SECRET_KEY;process.env.NODE_ENV='production';assert.equal(await captcha.verifyRecoveryCaptcha(req),false);process.env.NODE_ENV='development';assert.equal(await captcha.verifyRecoveryCaptcha(req),true);
- process.env.RECAPTCHA_SECRET_KEY='unit-test-secret';process.env.RECAPTCHA_ALLOWED_HOSTNAMES='localhost';
- global.fetch=async()=>({ok:true,json:async()=>({success:true,hostname:'localhost',challenge_ts:new Date().toISOString()})});assert.equal(await captcha.verifyRecoveryCaptcha(req),true);
- global.fetch=async()=>({ok:true,json:async()=>({success:true,hostname:'evil.invalid',challenge_ts:new Date().toISOString()})});assert.equal(await captcha.verifyRecoveryCaptcha(req),false);
- global.fetch=async()=>{throw new Error('network');};assert.equal(await captcha.verifyRecoveryCaptcha(req),false);global.fetch=savedFetch;
- if(savedSecret)process.env.RECAPTCHA_SECRET_KEY=savedSecret;else delete process.env.RECAPTCHA_SECRET_KEY;if(savedHosts)process.env.RECAPTCHA_ALLOWED_HOSTNAMES=savedHosts;else delete process.env.RECAPTCHA_ALLOWED_HOSTNAMES;
- console.log('PASS: server CAPTCHA checks and production fail-closed');
+ // Recovery is intentionally CAPTCHA-free; rate limits and private codes protect the endpoint.
  const app=express();app.use(require('cors')());app.use(express.json());app.use('/api/auth',router);app.get('/session',requireAuth,(_req,res)=>res.json({ok:true}));api=await listen(app);const apiUrl='http://127.0.0.1:'+api.address().port;
  async function request(route,body,status,headers={}){const res=await fetch(apiUrl+route,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});const raw=await res.text();assert.ok(!process.env.SMTP_PASS||!raw.includes(process.env.SMTP_PASS));for(const c of captured.values())assert.ok(!raw.includes(c),'No code in public API');const data=JSON.parse(raw);assert.equal(res.status,status,route+': '+data.message);return data;}
  const before=await request('/api/auth/login',{ruc:old.ruc,clave:oldPassword},200);
  const found=await request('/api/auth/recovery/find',{identificacion:old.ruc},200);assert.equal(found.hasEmail,true);assert.equal(found.canReset,false);assert.ok(!JSON.stringify(found).includes(old.email));
- const missing=await request('/api/auth/recovery/find',{identificacion:noEmail.ruc},200);assert.equal(missing.hasEmail,true);assert.equal(missing.account.razonSocial,'');assert.equal(found.account.razonSocial,'');await request('/api/auth/recovery/send-code',{identificacion:noEmail.ruc},202);
+ const missing=await request('/api/auth/recovery/find',{identificacion:noEmail.ruc},200);assert.equal(missing.hasEmail,true);assert.equal(missing.account.razonSocial,'');assert.equal(found.account.razonSocial,'');const sendWithoutCaptcha=await request('/api/auth/recovery/send-code',{identificacion:noEmail.ruc},202);assert.equal(sendWithoutCaptcha.ok,true);assert.match(sendWithoutCaptcha.message,/recuperable/);console.log('PASS: recovery send-code works without CAPTCHA and returns a generic response');
  await request('/api/auth/recovery/reset',{identificacion:old.ruc,nuevaClave:newPassword,confirmarNuevaClave:newPassword},400);
  const site=express();site.use(express.static(path.resolve(__dirname,'../../frontend/dist')));site.get('/favicon.ico',(_req,res)=>res.status(204).end());web=await listen(site);
  const puppeteer=await import('puppeteer');browser=await puppeteer.default.launch({headless:true});const page=await browser.newPage();

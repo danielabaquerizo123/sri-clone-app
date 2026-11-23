@@ -22,7 +22,6 @@ import {
   UserPlus,
 } from "lucide-react";
 import "./Login.css";
-import RecoveryCaptcha from "../components/RecoveryCaptcha";
 import type { VerificationNotice } from "../App";
 
 interface LoginViewProps {
@@ -86,8 +85,6 @@ export default function LoginView({ onLoginSuccess, verificationNotice }: LoginV
   const [codeSent, setCodeSent] = useState(false);
   const [codeLoading, setCodeLoading] = useState(false);
   const [codeMessage, setCodeMessage] = useState("");
-  const [captchaToken, setCaptchaToken] = useState("");
-  const [captchaVersion, setCaptchaVersion] = useState(0);
   const [ruc, setRuc] = useState("");
   const [ciAdicional, setCiAdicional] = useState("");
   const [clave, setClave] = useState("");
@@ -342,7 +339,7 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
       const data = await readAuthResponse(response);
       if (!response.ok) throw new Error(data.message || "No fue posible buscar la cuenta.");
       setRecoveryAccount({ ...data.account, canReset: data.canReset === true, hasEmail: data.hasEmail === true });
-      setCodeSent(false); setRecoveryCode(""); setCodeMessage(""); setCaptchaToken(""); setCaptchaVersion(v => v + 1);
+      setCodeSent(false); setRecoveryCode(""); setCodeMessage("");
       setNuevaClave("");
       setConfirmarNuevaClave("");
     } catch (err: any) {
@@ -353,15 +350,14 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
   const sendRecoveryCode = async () => {
     if (!recoveryAccount || codeLoading) return;
     setForgotError(""); setCodeMessage("");
-    if (import.meta.env.VITE_RECAPTCHA_SITE_KEY && !captchaToken) { setForgotError("Complete la verificación reCAPTCHA."); return; }
     setCodeLoading(true);
     try {
-      const response = await fetch(`${apiBaseUrl}/api/auth/recovery/send-code`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identificacion: recoveryAccount.ruc, captchaToken }) });
+      const response = await fetch(`${apiBaseUrl}/api/auth/recovery/send-code`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identificacion: recoveryAccount.ruc }) });
       const data = await readAuthResponse(response);
       if (!response.ok) throw new Error(data.message || "No se pudo enviar el código.");
       setCodeSent(true); setRecoveryCode(""); setCodeMessage(data.message);
     } catch (err: any) { setForgotError(err.message || "No se pudo conectar con el servidor."); }
-    finally { setCodeLoading(false); setCaptchaToken(""); setCaptchaVersion(v => v + 1); }
+    finally { setCodeLoading(false); }
   };
 
   const confirmRecoveryCode = async (e: React.FormEvent) => {
@@ -728,7 +724,6 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
                   </div>
                   <p id="recovery-blocked" role="status" className="text-sm text-violet-100">{recoveryAccount.canReset ? "Solicitud autorizada. Puede actualizar su contraseña." : "Para actualizar su contraseña, verifique el código enviado al correo registrado."}</p>
                   {!recoveryAccount.canReset && (recoveryAccount.hasEmail ? <div className="space-y-4">
-                    <RecoveryCaptcha key={captchaVersion} onToken={setCaptchaToken} />
                     <button type="button" onClick={sendRecoveryCode} disabled={codeLoading} className="w-full rounded-xl bg-violet-600 py-3 font-bold disabled:opacity-60">{codeLoading ? "Procesando..." : codeSent ? "Reenviar código" : "Enviar código al correo registrado"}</button>
                     {codeSent && <form onSubmit={confirmRecoveryCode} className="space-y-3">
                       <label htmlFor="recovery-code">Código de verificación</label>

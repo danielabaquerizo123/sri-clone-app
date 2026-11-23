@@ -1,4 +1,3 @@
-import { verifyRecoveryCaptcha } from "../services/recaptcha.service";
 import { sendRecoveryCode, verifyRecoveryCode } from "../services/recovery-code.service";
 import { consumeAuthLimit } from "../services/auth-rate-limit.service";
 import { createHash } from "node:crypto";
@@ -459,7 +458,6 @@ export const forgotPassword = async (req: Request, res: Response) => {
   const identifier = typeof req.body?.identificacion === "string" ? req.body.identificacion.trim() : "";
   if (!/^(\d{10}|\d{13})$/.test(identifier)) return res.status(400).json({ message: "Ingrese una cédula o RUC válido." });
   try { const [ip, account] = await Promise.all([consumeAuthLimit("recovery-send-ip", req.ip || "unknown", 20), consumeAuthLimit("recovery-send-id", identifier, 5)]); if (!ip.allowed || !account.allowed) { res.setHeader("Retry-After", "900"); return res.status(202).json({ ok: true, message: "Si los datos corresponden a una cuenta recuperable, recibirá instrucciones por correo." }); } } catch { return res.status(503).json({ message: "No fue posible procesar la solicitud. Intente nuevamente." }); }
-  if (!await verifyRecoveryCaptcha(req)) return res.status(403).json({ message: "Complete la verificación reCAPTCHA. Si no está disponible, contacte al administrador." });
   try {
     await sendRecoveryCode(identifier);
   } catch {
