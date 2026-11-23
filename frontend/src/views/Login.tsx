@@ -1,3 +1,4 @@
+import { readAuthResponse } from "../api/readAuthResponse";
 import { LegalFooter } from './LegalPages';
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
@@ -22,9 +23,11 @@ import {
 } from "lucide-react";
 import "./Login.css";
 import RecoveryCaptcha from "../components/RecoveryCaptcha";
+import type { VerificationNotice } from "../App";
 
 interface LoginViewProps {
   onLoginSuccess: (ruc: string) => void;
+  verificationNotice?: VerificationNotice | null;
 }
 
 type RegisterForm = {
@@ -74,7 +77,7 @@ const isValidEmail = (value: string) =>
   /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) &&
   value.split("@").length === 2;
 
-export default function LoginView({ onLoginSuccess }: LoginViewProps) {
+export default function LoginView({ onLoginSuccess, verificationNotice }: LoginViewProps) {
   const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset">(
     "login"
   );
@@ -100,6 +103,12 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
   const [resetError, setResetError] = useState("");
   const [registerSuccessMessage, setRegisterSuccessMessage] = useState("");
   const [verificationMessage, setVerificationMessage] = useState("");
+  const [verificationPending, setVerificationPending] = useState<{
+    ruc: string;
+    email?: string | null;
+  } | null>(null);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [resendMessage, setResendMessage] = useState("");
   const [forgotIdentifier, setForgotIdentifier] = useState("");
   const [resetToken, setResetToken] = useState("");
   const [resetIdentity, setResetIdentity] = useState<{ razonSocial: string; ruc: string } | null>(null);
@@ -172,7 +181,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: resetToken }), signal: controller.signal,
     }).then(async response => {
-      const data = await response.json();
+      const data = await readAuthResponse(response);
       if (!response.ok) throw new Error(data.message || "El enlace no es válido.");
       if (!controller.signal.aborted) setResetIdentity(data.user);
     }).catch(error => {
@@ -180,6 +189,18 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
     }).finally(() => { if (!controller.signal.aborted) setCheckingReset(false); });
     return () => controller.abort();
   }, [resetToken]);
+
+  useEffect(() => {
+    if (!verificationNotice) return;
+    if (verificationNotice.ruc) setRuc(verificationNotice.ruc);
+    if (verificationNotice.type === "success") {
+      setError("");
+      setVerificationMessage(verificationNotice.message);
+    } else {
+      setVerificationMessage("");
+      setError(verificationNotice.message);
+    }
+  }, [verificationNotice]);
 
   const credentialsTxt = (credentials: RegisteredCredentials) => `TRIBUX - CREDENCIALES DE ACCESO
 Fecha de registro: ${credentials.fechaRegistro}
@@ -249,12 +270,22 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
         }),
       });
 
-      const data = await response.json();
+      const data = await readAuthResponse(response);
 
       if (!response.ok) {
+        if (data.code === "EMAIL_NOT_VERIFIED") {
+          setVerificationPending({ ruc: data.ruc || ruc.trim(), email: data.email });
+          setResendMessage("");
+          setError(
+            data.message || "Debe verificar su correo electrónico antes de iniciar sesión."
+          );
+          return;
+        }
         throw new Error(data.message || "Credenciales incorrectas.");
       }
 
+      setVerificationPending(null);
+      setResendMessage("");
       sessionStorage.setItem("sri_token", data.token);
       sessionStorage.setItem("sri_user", JSON.stringify(data.user));
 
@@ -263,6 +294,33 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
       setError(err.message || "No se pudo conectar con el servidor.");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!verificationPending || resendLoading) return;
+    setResendLoading(true);
+    setResendMessage("");
+    setError("");
+    try {
+      const response = await fetch(`${apiBaseUrl}/api/auth/resend-verification`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ruc: verificationPending.ruc }),
+      });
+      const data = await readAuthResponse(response);
+      if (!response.ok) {
+        throw new Error(
+          data.message || "No se pudo reenviar el correo de verificación."
+        );
+      }
+      setResendMessage(
+        data.message || "Correo de verificación reenviado correctamente."
+      );
+    } catch (err: any) {
+      setError(err.message || "No se pudo reenviar el correo de verificación.");
+    } finally {
+      setResendLoading(false);
     }
   };
 
@@ -281,7 +339,7 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ identificacion, ...(resetToken ? { token: resetToken } : {}) }),
       });
-      const data = await response.json();
+      const data = await readAuthResponse(response);
       if (!response.ok) throw new Error(data.message || "No fue posible buscar la cuenta.");
       setRecoveryAccount({ ...data.account, canReset: data.canReset === true, hasEmail: data.hasEmail === true });
       setCodeSent(false); setRecoveryCode(""); setCodeMessage(""); setCaptchaToken(""); setCaptchaVersion(v => v + 1);
@@ -299,7 +357,7 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
     setCodeLoading(true);
     try {
       const response = await fetch(`${apiBaseUrl}/api/auth/recovery/send-code`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identificacion: recoveryAccount.ruc, captchaToken }) });
-      const data = await response.json();
+      const data = await readAuthResponse(response);
       if (!response.ok) throw new Error(data.message || "No se pudo enviar el código.");
       setCodeSent(true); setRecoveryCode(""); setCodeMessage(data.message);
     } catch (err: any) { setForgotError(err.message || "No se pudo conectar con el servidor."); }
@@ -314,7 +372,7 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
     setCodeLoading(true);
     try {
       const response = await fetch(`${apiBaseUrl}/api/auth/recovery/confirm-code`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identificacion: recoveryAccount.ruc, code: recoveryCode }) });
-      const data = await response.json();
+      const data = await readAuthResponse(response);
       if (!response.ok) throw new Error(data.message || "No se pudo verificar el código.");
       setResetToken(data.token); setRecoveryAccount({ ...recoveryAccount, canReset: true });
       setRecoveryCode(""); setCodeMessage("Código verificado. Ingrese su nueva contraseña."); setNuevaClave(""); setConfirmarNuevaClave("");
@@ -335,7 +393,7 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ identificacion: recoveryAccount.ruc, token: resetToken, nuevaClave, confirmarNuevaClave }),
       });
-      const data = await response.json();
+      const data = await readAuthResponse(response);
       if (!response.ok) throw new Error(data.message || "No se pudo actualizar la contraseña.");
       sessionStorage.removeItem("sri_token");
       sessionStorage.removeItem("sri_user");
@@ -382,7 +440,7 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
         },
         body: JSON.stringify({ token: resetToken, nuevaClave, confirmarNuevaClave }),
       });
-      const data = await response.json();
+      const data = await readAuthResponse(response);
 
       if (!response.ok) {
         throw new Error(data.message || "No se pudo actualizar la contraseña.");
@@ -489,7 +547,7 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
         body: JSON.stringify(payload),
       });
 
-      const data = await response.json();
+      const data = await readAuthResponse(response);
 
       if (!response.ok) {
         if (data.fieldErrors) {
@@ -505,9 +563,13 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
       };
 
       setRegisteredCredentials(credentials);
-      setRegisterSuccessMessage(
+      const successMessage =
         data.message ||
-          "Registro creado correctamente. Ya puede iniciar sesión."
+        "Registro creado correctamente. Revise su correo electrónico para verificar la cuenta.";
+      setRegisterSuccessMessage(
+        data.warning === "VERIFICATION_EMAIL_NOT_SENT"
+          ? `${successMessage} No pudimos enviar el correo; podrá reenviarlo desde el inicio de sesión.`
+          : successMessage
       );
       setRuc(credentials.identificacion);
       setClave("");
@@ -566,6 +628,34 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
                   </div>
                 )}
 
+                {verificationPending && (
+                  <div role="status" className="mt-5 rounded-xl border border-white/15 bg-white/5 p-3.5 text-sm">
+                    <p className="text-violet-100">
+                      Enviamos un enlace de verificación a{" "}
+                      <span className="font-semibold">
+                        {verificationPending.email || "su correo electrónico"}
+                      </span>
+                      . Revise su bandeja de entrada o correo no deseado y confirme
+                      su cuenta antes de iniciar sesión.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleResendVerification}
+                      disabled={resendLoading}
+                      className="mt-3 w-full rounded-xl bg-violet-600 py-2.5 font-bold text-white transition hover:brightness-110 disabled:opacity-60"
+                    >
+                      {resendLoading
+                        ? "Enviando..."
+                        : "Reenviar correo de verificación"}
+                    </button>
+                    {resendMessage && (
+                      <p role="status" className="mt-2 text-emerald-200">
+                        {resendMessage}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 <form onSubmit={handleSubmit} className="login-form">
                   <div className="login-field">
                     <label htmlFor="login-identifier">RUC / C.I. / PASAPORTE</label>
@@ -573,7 +663,11 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
                       <User size={21} aria-hidden="true" />
                       <input id="login-identifier" name="username" autoComplete="username" inputMode="numeric"
                         placeholder="Ingresa tu identificación" value={ruc}
-                        onChange={(e) => setRuc(e.target.value.replace(/\D/g, ""))} maxLength={13} />
+                        onChange={(e) => {
+                          setRuc(e.target.value.replace(/\D/g, ""));
+                          setVerificationPending(null);
+                          setResendMessage("");
+                        }} maxLength={13} />
                     </div>
                   </div>
                   <div className="login-field">

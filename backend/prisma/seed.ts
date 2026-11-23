@@ -17,8 +17,12 @@ async function main() {
 
   const saltRounds = 10;
   const seedPassword = process.env.SEED_PASSWORD;
+  const databaseHost = new URL(process.env.DATABASE_URL || "").hostname;
+  if (process.env.NODE_ENV === "production" || !["localhost", "127.0.0.1", "[::1]"].includes(databaseHost)) {
+    throw new Error("El seed de demostración solo se permite en PostgreSQL local.");
+  }
   if (!seedPassword || seedPassword.length < 16) {
-    throw new Error("Configure SEED_PASSWORD de forma privada con al menos 16 caracteres; nunca la versione.");
+    throw new Error("Configure SEED_PASSWORD localmente con al menos 16 caracteres; nunca la versione.");
   }
   const hashClaveDemo = await bcrypt.hash(seedPassword, saltRounds);
   const fechaAccesoSeed = new Date();

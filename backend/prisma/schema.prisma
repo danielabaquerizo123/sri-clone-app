@@ -143,6 +143,9 @@ model Contribuyente {
   emailVerified       Boolean   @default(false)
   verificationToken   String?
   verificationExpires DateTime?
+  // Solo las cuentas creadas desde la verificación obligatoria por enlace;
+  // las preexistentes conservan false y nunca quedan bloqueadas.
+  verificationRequired Boolean  @default(false)
   resetToken          String?
   resetTokenExpires   DateTime?
   fotoPerfilUrl       String?
@@ -160,21 +163,21 @@ model Contribuyente {
   codigoVerificacion   String?
   direccionIpEmision   String?
 
-  declaraciones        Declaracion[]
-  ventas               Venta[]
-  compras              Compra[]
-  anulados             ComprobanteAnulado[]
-  guias                GuiaRemision[]
-  atsLotes             AtsLote[]
-  proveedores          Proveedor[]
-  anexosTributarios    AnexoTributario[]
-  gastosPersonales     GastoPersonal[]
-  cargasFamiliares     CargaFamiliar[]
-  beneficiariosPension BeneficiarioPension[]
-  periodosContables    PeriodoContable[]
-  asientosContables    AsientoContable[]
+  declaraciones          Declaracion[]
+  ventas                 Venta[]
+  compras                Compra[]
+  anulados               ComprobanteAnulado[]
+  guias                  GuiaRemision[]
+  atsLotes               AtsLote[]
+  proveedores            Proveedor[]
+  anexosTributarios      AnexoTributario[]
+  gastosPersonales       GastoPersonal[]
+  cargasFamiliares       CargaFamiliar[]
+  beneficiariosPension   BeneficiarioPension[]
+  periodosContables      PeriodoContable[]
+  asientosContables      AsientoContable[]
   exportacionesContables ExportacionContable[] @relation("ExportacionEjecutor")
-  createdAt            DateTime              @default(now())
+  createdAt              DateTime              @default(now())
 }
 
 model CuentaContable {
@@ -781,23 +784,31 @@ model AtsLote {
   contribuyenteId String
   contribuyente   Contribuyente @relation(fields: [contribuyenteId], references: [id], onDelete: Cascade)
 
-  ventas   Venta[]
-  compras  Compra[]
-  anulados ComprobanteAnulado[]
-  guias    GuiaRemision[]
-  asientos AsientoContable[]
+  ventas                 Venta[]
+  compras                Compra[]
+  anulados               ComprobanteAnulado[]
+  guias                  GuiaRemision[]
+  asientos               AsientoContable[]
   exportacionesContables ExportacionContable[]
 }
 
 model ExportacionContable {
-  id          String   @id @default(uuid())
-  createdAt   DateTime @default(now())
-  loteId      String
-  ejecutorId  String
+  id         String   @id @default(uuid())
+  createdAt  DateTime @default(now())
+  loteId     String
+  ejecutorId String
 
-  lote      AtsLote       @relation(fields: [loteId], references: [id], onDelete: Restrict)
-  ejecutor  Contribuyente @relation("ExportacionEjecutor", fields: [ejecutorId], references: [id], onDelete: Restrict)
+  lote     AtsLote       @relation(fields: [loteId], references: [id], onDelete: Restrict)
+  ejecutor Contribuyente @relation("ExportacionEjecutor", fields: [ejecutorId], references: [id], onDelete: Restrict)
 
   @@index([loteId, createdAt])
   @@index([ejecutorId, createdAt])
+}
+
+model AuthRateLimit {
+  key          String   @id
+  count        Int
+  windowEndsAt DateTime
+
+  @@index([windowEndsAt])
 }

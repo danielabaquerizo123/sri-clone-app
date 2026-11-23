@@ -48,10 +48,10 @@ export const enviarCorreoRecuperacionPassword = async (params: {
   const from = process.env.EMAIL_FROM || "onboarding@resend.dev";
   const resend = getResendClient();
 
-  await resend.emails.send({
+  const result = await resend.emails.send({
     from,
     to: params.to,
-    subject: "Recupera tu contraseña en SRI Clone App",
+    subject: "Recupera tu contraseña en TRIBUTACIÓN En línea",
     html: `
       <div style="font-family: Arial, sans-serif; color: #0f172a; line-height: 1.5;">
         <h2 style="color: #003565;">Recupera tu contraseña</h2>
@@ -68,6 +68,7 @@ export const enviarCorreoRecuperacionPassword = async (params: {
     `,
     text: `Hola ${params.razonSocial}. Cambia tu contraseña en este enlace: ${params.resetUrl}. Este enlace vence en 1 hora y solo puede usarse una vez.`,
   });
+  if (result.error || !result.data?.id) throw new Error("El proveedor no confirmó el envío.");
 };
 
 function escapeHtml(value: string) {

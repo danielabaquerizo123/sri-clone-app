@@ -1,26 +1,22 @@
+import { verifyRecoveryCaptcha } from "../services/recaptcha.service";
+import { sendRecoveryCode, verifyRecoveryCode } from "../services/recovery-code.service";
+import { consumeAuthLimit } from "../services/auth-rate-limit.service";
+import { createHash } from "node:crypto";
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { ZodError } from "zod";
 import { prisma } from "../lib/prisma";
 import { calcularFechaExpiracion } from "../lib/acceso";
-import { normalizeRegistrationInput } from "../lib/registration-normalization";
 import {
-  calcularResetTokenExpires,
   calcularVerificationExpires,
-  construirUrlResetPassword,
   construirUrlVerificacion,
-  generarResetToken,
   generarVerificationToken,
 } from "../lib/email-verificacion";
+import { normalizeRegistrationInput } from "../lib/registration-normalization";
 import { loginSchema, registerSchema } from "../schemas/auth.schema";
-import {
-  enviarCorreoRecuperacionPassword,
-  enviarCorreoVerificacion,
-} from "../services/email/resend.service";
+import { enviarCorreoVerificacion } from "../services/email/email.service";
 
-const MENSAJE_RECUPERACION_GENERICO =
-  "Si existe una cuenta asociada, enviaremos un correo con instrucciones para recuperar la contraseña.";
 
 function requestId() {
   return `login-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -45,6 +41,8 @@ export const login = async (req: Request, res: Response) => {
 
   try {
     const { ruc, ciAdicional, clave } = loginSchema.parse(req.body);
+    const loginLimit = await consumeAuthLimit("login", `${req.ip || "unknown"}:${ruc}`, 10);
+    if (!loginLimit.allowed) { res.setHeader("Retry-After", String(Math.max(1, Math.ceil((loginLimit.windowEndsAt.getTime() - Date.now()) / 1000)))); return res.status(429).json({ message: "Demasiados intentos. Intente nuevamente más tarde." }); }
 
     const rucLimpio = ruc.trim();
     const ciAdicionalLimpio = ciAdicional?.trim();
@@ -112,11 +110,13 @@ export const login = async (req: Request, res: Response) => {
       });
     }
 
-    if (!contribuyente.emailVerified) {
+    // Solo las cuentas nuevas (marcadas al registrarse) exigen verificar el
+    // correo; las preexistentes conservan verificationRequired=false y entran
+    // sin este control.
+    if (contribuyente.verificationRequired && !contribuyente.emailVerified) {
       return res.status(403).json({
         code: "EMAIL_NOT_VERIFIED",
-        message:
-          "Debe verificar su correo electrónico antes de iniciar sesión.",
+        message: "Debe verificar su correo electrónico antes de iniciar sesión.",
         ruc: contribuyente.ruc,
         email: contribuyente.email,
       });
@@ -247,6 +247,7 @@ export const register = async (req: Request, res: Response) => {
         emailVerified: false,
         verificationToken,
         verificationExpires,
+        verificationRequired: true,
         celular: telefono,
         telefonoDomicilio: telefono,
         fechaRegistro,
@@ -266,34 +267,23 @@ export const register = async (req: Request, res: Response) => {
       },
     });
 
+    let verificationEmailSent = true;
     try {
       await enviarCorreoVerificacion({
-        to: email,
-        razonSocial,
+        to: contribuyente.email!,
+        razonSocial: contribuyente.razonSocial,
         verificationUrl: construirUrlVerificacion(contribuyente.verificationToken!),
       });
     } catch (emailError) {
-      console.error("Error enviando correo de verificación:", emailError);
-      return res.status(201).json({
-        ok: true,
-        warning: "VERIFICATION_EMAIL_NOT_SENT",
-        message:
-          "Tu cuenta fue creada, pero no pudimos enviar el correo de verificación. Intenta reenviarlo antes de iniciar sesión.",
-        usuario: {
-          ruc: contribuyente.ruc,
-          razonSocial: contribuyente.razonSocial,
-          tipoContribuyente: contribuyente.tipoContribuyente,
-          fechaExpiracion: contribuyente.fechaExpiracion,
-          email: contribuyente.email,
-          telefono: contribuyente.celular || contribuyente.telefonoDomicilio,
-        },
-      });
+      verificationEmailSent = false;
+      console.error("[auth.register] No se pudo enviar el correo de verificación:", emailError instanceof Error ? emailError.message : emailError);
     }
 
     return res.status(201).json({
       ok: true,
+      ...(verificationEmailSent ? {} : { warning: "VERIFICATION_EMAIL_NOT_SENT" }),
       message:
-        "Registro creado correctamente. Revise su correo electrónico para verificar la cuenta.",
+        "Registro creado correctamente. Revise su correo electrónico para verificar la cuenta antes de iniciar sesión.",
       usuario: {
         ruc: contribuyente.ruc,
         razonSocial: contribuyente.razonSocial,
@@ -304,7 +294,7 @@ export const register = async (req: Request, res: Response) => {
       },
     });
   } catch (error: any) {
-    console.error("Error en registro:", error);
+    console.error("[auth.register] No se pudo completar el registro.");
 
     if (error?.issues?.length) {
       const fieldErrors: Record<string, string> = {};
@@ -329,38 +319,55 @@ export const register = async (req: Request, res: Response) => {
 };
 
 export const resendVerification = async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  const rawIdentifier = String(req.body?.email || req.body?.ruc || "").trim();
+  if (!rawIdentifier) {
+    return res.status(400).json({
+      message: "Ingrese el correo electrónico o RUC para reenviar la verificación.",
+    });
+  }
   try {
-    const rawIdentifier = String(req.body.email || req.body.ruc || "").trim();
-
-    if (!rawIdentifier) {
-      return res.status(400).json({
-        message: "Ingrese el correo electrónico o RUC para reenviar la verificación.",
-      });
+    const [ip, account] = await Promise.all([
+      consumeAuthLimit("verification-resend-ip", req.ip || "unknown", 15),
+      consumeAuthLimit("verification-resend-id", rawIdentifier.toLowerCase(), 5),
+    ]);
+    if (!ip.allowed || !account.allowed) {
+      res.setHeader("Retry-After", "900");
+      return res.status(429).json({ message: "Demasiadas solicitudes. Intente nuevamente más tarde." });
     }
+  } catch {
+    return res.status(503).json({ message: "No fue posible procesar la solicitud. Intente nuevamente." });
+  }
 
-    const identifier = rawIdentifier.toLowerCase();
+  try {
+    const esCorreo = rawIdentifier.includes("@");
     const contribuyente = await prisma.contribuyente.findFirst({
-      where: {
-        OR: [{ email: identifier }, { ruc: rawIdentifier }],
+      where: esCorreo
+        ? { email: { equals: rawIdentifier, mode: "insensitive" } }
+        : { ruc: rawIdentifier },
+      select: {
+        id: true,
+        email: true,
+        razonSocial: true,
+        emailVerified: true,
+        verificationRequired: true,
       },
     });
 
-    if (!contribuyente) {
-      return res.status(404).json({
-        message: "No se encontró una cuenta pendiente de verificación.",
-      });
-    }
+    const pendienteNoEncontrada = {
+      message: "No se encontró una cuenta pendiente de verificación.",
+    };
 
+    if (!contribuyente) return res.status(404).json(pendienteNoEncontrada);
     if (contribuyente.emailVerified) {
       return res.status(409).json({
         message: "Este correo ya se encuentra verificado. Puede iniciar sesión.",
       });
     }
-
-    if (!contribuyente.email) {
-      return res.status(400).json({
-        message: "La cuenta no tiene un correo registrado para verificación.",
-      });
+    // Cuentas anteriores a la verificación obligatoria: no se les crea un token
+    // pendiente para no bloquear su acceso.
+    if (!contribuyente.verificationRequired || !contribuyente.email) {
+      return res.status(404).json(pendienteNoEncontrada);
     }
 
     const fechaActual = new Date();
@@ -369,16 +376,8 @@ export const resendVerification = async (req: Request, res: Response) => {
 
     const actualizado = await prisma.contribuyente.update({
       where: { id: contribuyente.id },
-      data: {
-        verificationToken,
-        verificationExpires,
-        fechaActualizacion: fechaActual,
-      },
-      select: {
-        email: true,
-        razonSocial: true,
-        verificationToken: true,
-      },
+      data: { verificationToken, verificationExpires, fechaActualizacion: fechaActual },
+      select: { email: true, razonSocial: true, verificationToken: true },
     });
 
     await enviarCorreoVerificacion({
@@ -392,196 +391,160 @@ export const resendVerification = async (req: Request, res: Response) => {
       message: "Correo de verificación reenviado correctamente.",
     });
   } catch (error) {
-    console.error("Error reenviando correo de verificación:", error);
+    console.error("[auth.resendVerification] No se pudo reenviar el correo:", error instanceof Error ? error.message : error);
     return res.status(500).json({
-      message:
-        "No se pudo reenviar el correo de verificación. Intente nuevamente.",
+      message: "No se pudo reenviar el correo de verificación. Intente nuevamente.",
     });
   }
 };
 
 export const verifyEmail = async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  const token = String(req.query.token || "").trim();
+  if (!/^[a-f0-9]{64}$/.test(token)) {
+    return res.status(400).json({ message: "El enlace de verificación no es válido." });
+  }
   try {
-    const token = String(req.query.token || "").trim();
-
-    if (!token) {
-      return res.status(400).json({
-        message: "Token de verificación requerido.",
-      });
-    }
-
     const contribuyente = await prisma.contribuyente.findFirst({
       where: { verificationToken: token },
+      select: { id: true, ruc: true, verificationExpires: true },
     });
 
     if (!contribuyente) {
       return res.status(400).json({
-        message: "El enlace de verificación no es válido.",
+        message: "El enlace de verificación no es válido o ya fue utilizado.",
       });
     }
 
-    if (
-      contribuyente.verificationExpires &&
-      new Date() > contribuyente.verificationExpires
-    ) {
+    if (contribuyente.verificationExpires && new Date() > contribuyente.verificationExpires) {
       return res.status(400).json({
-        message:
-          "El enlace de verificación ha vencido. Solicite un nuevo registro o contacte al administrador.",
+        message: "El enlace de verificación ha vencido. Solicite un reenvío para iniciar sesión.",
       });
     }
 
-    await prisma.contribuyente.update({
-      where: { id: contribuyente.id },
+    const resultado = await prisma.contribuyente.updateMany({
+      where: { id: contribuyente.id, verificationToken: token },
       data: {
         emailVerified: true,
+        verificationRequired: false,
         verificationToken: null,
         verificationExpires: null,
         fechaActualizacion: new Date(),
       },
     });
 
+    if (resultado.count !== 1) {
+      return res.status(400).json({
+        message: "El enlace de verificación no es válido o ya fue utilizado.",
+      });
+    }
+
     return res.json({
       ok: true,
       message: "Correo verificado correctamente. Ya puede iniciar sesión.",
+      ruc: contribuyente.ruc,
     });
   } catch (error) {
-    console.error("Error verificando correo:", error);
-    return res.status(500).json({
-      message: "No se pudo verificar el correo electrónico.",
-    });
+    console.error("[auth.verifyEmail] No se pudo verificar el correo:", error instanceof Error ? error.message : error);
+    return res.status(500).json({ message: "No se pudo verificar el correo electrónico." });
   }
 };
 
+const hashResetToken = (token: string) => createHash("sha256").update(token).digest("hex");
+const validResetToken = (token: unknown): token is string => typeof token === "string" && /^[a-f0-9]{64}$/.test(token);
+const invalidLink = "El enlace de recuperación no es válido, ha vencido o ya fue utilizado. Solicite uno nuevo.";
+
 export const forgotPassword = async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  const identifier = typeof req.body?.identificacion === "string" ? req.body.identificacion.trim() : "";
+  if (!/^(\d{10}|\d{13})$/.test(identifier)) return res.status(400).json({ message: "Ingrese una cédula o RUC válido." });
+  try { const [ip, account] = await Promise.all([consumeAuthLimit("recovery-send-ip", req.ip || "unknown", 20), consumeAuthLimit("recovery-send-id", identifier, 5)]); if (!ip.allowed || !account.allowed) { res.setHeader("Retry-After", "900"); return res.status(202).json({ ok: true, message: "Si los datos corresponden a una cuenta recuperable, recibirá instrucciones por correo." }); } } catch { return res.status(503).json({ message: "No fue posible procesar la solicitud. Intente nuevamente." }); }
+  if (!await verifyRecoveryCaptcha(req)) return res.status(403).json({ message: "Complete la verificación reCAPTCHA. Si no está disponible, contacte al administrador." });
   try {
-    const rawIdentifier = String(req.body.email || req.body.ruc || "").trim();
-
-    if (!rawIdentifier) {
-      return res.status(400).json({
-        message: "Ingrese el correo electrónico o RUC para recuperar la contraseña.",
-      });
-    }
-
-    const identifier = rawIdentifier.toLowerCase();
-    const contribuyente = await prisma.contribuyente.findFirst({
-      where: {
-        OR: [{ email: identifier }, { ruc: rawIdentifier }],
-      },
-    });
-
-    if (!contribuyente || !contribuyente.email) {
-      return res.json({
-        ok: true,
-        message: MENSAJE_RECUPERACION_GENERICO,
-      });
-    }
-
-    const fechaActual = new Date();
-    const resetToken = generarResetToken();
-    const resetTokenExpires = calcularResetTokenExpires(fechaActual);
-
-    const actualizado = await prisma.contribuyente.update({
-      where: { id: contribuyente.id },
-      data: {
-        resetToken,
-        resetTokenExpires,
-        fechaActualizacion: fechaActual,
-      },
-      select: {
-        email: true,
-        razonSocial: true,
-        resetToken: true,
-      },
-    });
-
-    try {
-      await enviarCorreoRecuperacionPassword({
-        to: actualizado.email!,
-        razonSocial: actualizado.razonSocial,
-        resetUrl: construirUrlResetPassword(actualizado.resetToken!),
-      });
-    } catch (emailError) {
-      console.error("Error enviando correo de recuperación:", emailError);
-    }
-
-    return res.json({
-      ok: true,
-      message: MENSAJE_RECUPERACION_GENERICO,
-    });
-  } catch (error) {
-    console.error("Error solicitando recuperación de contraseña:", error);
-    return res.status(500).json({
-      message:
-        "No se pudo procesar la solicitud de recuperación. Intente nuevamente.",
-    });
+    await sendRecoveryCode(identifier);
+  } catch {
+    // Do not reveal whether the account exists, has email, is on cooldown, or
+    // whether the mail provider accepted the request.
   }
+  return res.status(202).json({ ok: true, message: "Si los datos corresponden a una cuenta recuperable, recibirá instrucciones por correo." });
+};
+
+export const confirmRecoveryCode = async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  const identifier = typeof req.body?.identificacion === "string" ? req.body.identificacion.trim() : "";
+  if (!/^(\d{10}|\d{13})$/.test(identifier)) return res.status(400).json({ message: "Ingrese una cédula o RUC válido." });
+  try { const [ip, account] = await Promise.all([consumeAuthLimit("recovery-verify-ip", req.ip || "unknown", 30), consumeAuthLimit("recovery-verify-id", identifier, 5)]); if (!ip.allowed || !account.allowed) { res.setHeader("Retry-After", "900"); return res.status(429).json({ message: "Demasiados intentos. Solicite un nuevo código más tarde." }); } } catch { return res.status(503).json({ message: "No fue posible procesar la solicitud. Intente nuevamente." }); }
+  try {
+    const token = await verifyRecoveryCode(identifier, req.body?.code);
+    if (!token) return res.status(400).json({ message: "Código incorrecto, vencido o utilizado. Solicite uno nuevo si agotó los cinco intentos." });
+    return res.json({ ok: true, token });
+  } catch { return res.status(503).json({ message: "No se pudo verificar el código. Intente nuevamente." }); }
+};
+
+export const inspectResetLink = async (req: Request, res: Response) => {
+  const identifier = req.body?.identificacion ?? req.body?.ruc;
+  if (identifier !== undefined && (typeof identifier !== "string" || !/^(\d{10}|\d{13})$/.test(identifier.trim()))) return res.status(400).json({ message: "Ingrese una cédula o RUC válido." });
+  res.setHeader("Cache-Control", "no-store");
+  if (!validResetToken(req.body?.token)) return res.status(400).json({ message: invalidLink });
+  try {
+    const account = await prisma.contribuyente.findFirst({
+      where: { resetToken: hashResetToken(req.body.token), resetTokenExpires: { gt: new Date() }, ...(identifier === undefined ? {} : { ruc: identifier.trim() }) },
+      select: { razonSocial: true, ruc: true },
+    });
+    if (!account) return res.status(400).json({ message: invalidLink });
+    return res.json({ user: account });
+  } catch { return res.status(503).json({ message: "No se pudo verificar el enlace. Intente nuevamente." }); }
 };
 
 export const resetPassword = async (req: Request, res: Response) => {
+  const identifier = req.body?.identificacion ?? req.body?.ruc;
+  if (identifier !== undefined && (typeof identifier !== "string" || !/^(\d{10}|\d{13})$/.test(identifier.trim()))) return res.status(400).json({ message: "Ingrese una cédula o RUC válido." });
+  res.setHeader("Cache-Control", "no-store");
+  const { token, nuevaClave, confirmarNuevaClave } = req.body || {};
+  if (!validResetToken(token)) return res.status(400).json({ message: invalidLink });
+  if (typeof nuevaClave !== "string" || typeof confirmarNuevaClave !== "string" || !nuevaClave || !confirmarNuevaClave) return res.status(400).json({ message: "Complete ambos campos de contraseña." });
+  if (typeof nuevaClave !== "string" || nuevaClave.length < 8 || Buffer.byteLength(nuevaClave, "utf8") > 72) return res.status(400).json({ message: "La contraseña debe tener mínimo 8 caracteres y máximo 72 bytes." });
+  if (nuevaClave !== confirmarNuevaClave) return res.status(400).json({ message: "Las contraseñas no coinciden." });
   try {
-    const token = String(req.body.token || "").trim();
-    const nuevaClave = String(req.body.nuevaClave || "");
-
-    if (!token) {
-      return res.status(400).json({
-        message: "Token de recuperación requerido.",
-      });
-    }
-
-    if (nuevaClave.length < 8) {
-      return res.status(400).json({
-        message: "La nueva contraseña debe tener mínimo 8 caracteres.",
-      });
-    }
-
-    const contribuyente = await prisma.contribuyente.findFirst({
-      where: { resetToken: token },
-    });
-
-    if (!contribuyente) {
-      return res.status(400).json({
-        message: "El enlace de recuperación no es válido o ya fue utilizado.",
-      });
-    }
-
-    if (
-      !contribuyente.resetTokenExpires ||
-      new Date() > contribuyente.resetTokenExpires
-    ) {
-      await prisma.contribuyente.update({
-        where: { id: contribuyente.id },
-        data: {
-          resetToken: null,
-          resetTokenExpires: null,
-          fechaActualizacion: new Date(),
-        },
-      });
-
-      return res.status(400).json({
-        message: "El enlace de recuperación ha vencido. Solicite uno nuevo.",
-      });
-    }
-
+    const digest = hashResetToken(token);
+    const account = await prisma.contribuyente.findFirst({ where: { resetToken: digest, resetTokenExpires: { gt: new Date() }, ...(identifier === undefined ? {} : { ruc: identifier.trim() }) }, select: { id: true } });
+    if (!account) return res.status(400).json({ message: invalidLink });
     const passwordHash = await bcrypt.hash(nuevaClave, 12);
-
-    await prisma.contribuyente.update({
-      where: { id: contribuyente.id },
-      data: {
-        clave: passwordHash,
-        resetToken: null,
-        resetTokenExpires: null,
-        fechaActualizacion: new Date(),
-      },
+    // Conditional update consumes the token atomically, including concurrent submissions.
+    const result = await prisma.contribuyente.updateMany({
+      where: { id: account.id, resetToken: digest, resetTokenExpires: { gt: new Date() } },
+      data: { clave: passwordHash, resetToken: null, resetTokenExpires: null, sessionVersion: { increment: 1 } },
     });
-
-    return res.json({
-      ok: true,
-      message: "Contraseña actualizada correctamente. Ya puede iniciar sesión.",
-    });
-  } catch (error) {
-    console.error("Error restableciendo contraseña:", error);
-    return res.status(500).json({
-      message: "No se pudo actualizar la contraseña. Intente nuevamente.",
-    });
+    if (result.count !== 1) return res.status(400).json({ message: invalidLink });
+    return res.json({ ok: true, message: "Contraseña actualizada correctamente" });
+  } catch {
+    console.error("[auth.reset] No se pudo actualizar la contraseña.");
+    return res.status(500).json({ message: "No se pudo actualizar la contraseña. Intente nuevamente." });
   }
 };
+
+// Compatibility is independent of account age; reset authority requires a valid token.
+export const findAccountForRecovery = async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  const identifier = typeof req.body?.identificacion === "string" ? req.body.identificacion.trim() : (typeof req.body?.ruc === "string" ? req.body.ruc.trim() : "");
+  if (!/^(\d{10}|\d{13})$/.test(identifier)) {
+    return res.status(400).json({ message: "Ingrese una cédula o RUC válido." });
+  }
+  const generic = { ok: true, account: { ruc: identifier, razonSocial: "" }, compatible: true, canReset: false, hasEmail: true, requiresAuthorization: true };
+  if (!validResetToken(req.body?.token)) return res.status(200).json(generic);
+  try {
+    const account = await prisma.contribuyente.findFirst({
+      where: { ruc: identifier, resetToken: hashResetToken(req.body.token), resetTokenExpires: { gt: new Date() } },
+      select: { ruc: true, razonSocial: true },
+    });
+    if (!account) return res.status(200).json(generic);
+    return res.status(200).json({ ok: true, account, compatible: true, canReset: true, hasEmail: true, requiresAuthorization: false });
+  } catch {
+    return res.status(200).json(generic);
+  }
+};
+
+
+// Keep the existing route exports while sharing one token-based implementation.
+export const verifyRecoveryOwnership = inspectResetLink;
+export const resetPasswordDirect = resetPassword;

@@ -1,3 +1,4 @@
+import { readAuthResponse } from "./api/readAuthResponse";
 import { useState, useEffect } from "react";
 import LoginView from "./views/Login";
 import DashboardView from "./views/DashboardView";
@@ -15,6 +16,14 @@ type ActiveContribuyente = {
 
 type Rol = "ADMIN" | "CONTADOR" | "CONTRIBUYENTE";
 
+export type VerificationNotice = {
+  type: "success" | "error";
+  message: string;
+  ruc?: string;
+};
+
+const apiBaseUrl = import.meta.env.VITE_API_URL || "http://localhost:3001";
+
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [userRuc, setUserRuc] = useState("");
@@ -24,6 +33,57 @@ export default function App() {
   const [accessBlockedReason, setAccessBlockedReason] =
     useState<AccessBlockedReason | null>(null);
   const [activeContribuyente, setActiveContribuyente] = useState<ActiveContribuyente | null>(null);
+  const [verificationNotice, setVerificationNotice] =
+    useState<VerificationNotice | null>(null);
+
+  // Enlace de verificación enviado por correo (cuentas nuevas): lo consume en
+  // el servidor y deja el resultado listo para mostrar en el ingreso.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("verifyEmailToken");
+    if (!token) return;
+
+    params.delete("verifyEmailToken");
+    const remaining = params.toString();
+    window.history.replaceState(
+      {},
+      "",
+      window.location.pathname + (remaining ? `?${remaining}` : "") + window.location.hash
+    );
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch(
+          `${apiBaseUrl}/api/auth/verify-email?token=${encodeURIComponent(token)}`
+        );
+        const data = await readAuthResponse(response);
+        if (!response.ok) {
+          throw new Error(data.message || "El enlace de verificación no es válido.");
+        }
+        if (!cancelled) {
+          setVerificationNotice({
+            type: "success",
+            message:
+              data.message || "Correo verificado correctamente. Ya puede iniciar sesión.",
+            ruc: data.ruc,
+          });
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setVerificationNotice({
+            type: "error",
+            message:
+              (error as Error).message || "No se pudo verificar el correo electrónico.",
+          });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const handleAccessBlocked = (event: Event) => {
@@ -114,7 +174,9 @@ export default function App() {
 
   // 4. RENDERIZADO: Si no está autenticado, muestra el Login
   if (!isAuthenticated) {
-    return <LoginView onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <LoginView onLoginSuccess={handleLoginSuccess} verificationNotice={verificationNotice} />
+    );
   }
 
   if (accessBlockedReason) {

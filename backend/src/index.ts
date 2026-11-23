@@ -6,6 +6,7 @@ import swaggerJsdoc from 'swagger-jsdoc';
 import path from 'path';
 
 import authRoutes from './routes/auth.routes';
+import gmailOAuthRoutes from './routes/gmail-oauth.routes';
 import contribuyenteRoutes from './routes/contribuyente.routes';
 import declaracionRoutes from './routes/declaracion.routes';
 import anexoRoutes from './routes/anexo.routes';
@@ -13,11 +14,15 @@ import atsRoutes from './routes/ats.routes';
 import contabilidadRoutes from './routes/contabilidad.routes';
 import adminRoutes from './routes/admin.routes';
 import { requireAuth } from './middlewares/auth.middleware';
+import { authNotFound, authErrorHandler } from './middlewares/auth-response.middleware';
 
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+
+// Railway adds one trusted reverse-proxy hop. Never trust arbitrary X-Forwarded-* chains.
+if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
 
 const swaggerOptions = {
   definition: {
@@ -65,7 +70,9 @@ app.get('/api/health', (_req, res) => {
 });
 
 /* RUTAS PRINCIPALES */
+app.use('/api/auth/google', gmailOAuthRoutes);
 app.use('/api/auth', authRoutes);
+app.use('/api/auth', authNotFound, authErrorHandler);
 app.use('/api/contribuyentes', requireAuth, contribuyenteRoutes);
 app.use('/api/admin', requireAuth, adminRoutes);
 

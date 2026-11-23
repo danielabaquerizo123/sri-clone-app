@@ -36,6 +36,7 @@ export const construirUrlResetPassword = (token: string) => {
   const appUrl = process.env.FRONTEND_URL || process.env.APP_URL || "http://localhost:5173";
   const url = new URL(appUrl);
   url.pathname = "/reset-password";
-  url.searchParams.set("token", token);
+  url.search = "";
+  url.hash = new URLSearchParams({ token }).toString();
   return url.toString();
 };

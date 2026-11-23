@@ -12,3 +12,13 @@ backend/dist/
 frontend/dist/
 .vscode/
 backend/tmp/
+
+# Local credentials, token stores, diagnostics and account maintenance
+**/client_secret*.json
+**/gmail-tokens.json
+**/.data/
+*.dump
+*.backup
+*.bak
+backend/scripts/reset-admin-local.cjs
+backend/scripts/apply-auth-local.cjs
