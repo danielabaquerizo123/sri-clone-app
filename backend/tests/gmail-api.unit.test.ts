@@ -246,6 +246,18 @@ async function main() {
     );
     console.log("PASS: token revocado/inválido falla sin exponer secretos");
 
+    invalidateAccessToken();
+    for (const invalidBody of [{}, { id: "" }, { error: { status: "DENIED" } }]) {
+      global.fetch = (async (input: string | URL | Request) =>
+        String(input) === TOKEN_URL
+          ? jsonResponse({ access_token: "unit-test", expires_in: 3600 })
+          : jsonResponse(invalidBody)) as typeof fetch;
+      await assert.rejects(
+        enviarCodigoRecuperacion({ to: "destino@example.invalid", code: "123456" }),
+        /no confirmó el envío/
+      );
+    }
+    console.log("PASS: HTTP 200 sin identificador no confirma envío");
     console.log("GMAIL_API_UNIT_TESTS_OK");
   } finally {
     global.fetch = originalFetch;

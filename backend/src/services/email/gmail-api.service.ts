@@ -79,7 +79,14 @@ async function sendRawMessage(raw: string, allowRetry = true): Promise<void> {
     throw new Error("No fue posible contactar a Gmail API.");
   }
 
-  if (response.ok) return;
+  if (response.ok) {
+    const accepted = await response.json().catch(() => null) as { id?: unknown } | null;
+    if (typeof accepted?.id !== "string" || !accepted.id.trim()) {
+      throw new Error("Gmail API no confirmó el envío con un identificador de mensaje.");
+    }
+    console.info("[email.gmail] Envío aceptado por Gmail API.");
+    return;
+  }
 
   if (response.status === 401 && allowRetry) {
     invalidateAccessToken();

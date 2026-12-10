@@ -64,6 +64,8 @@ const { enviarCodigoRecuperacion, enviarCorreoVerificacion } = require('../dist/
    const verificationUrl='http://localhost:5173/?verifyEmailToken='+token;
    const vContent=buildVerificationEmail('ANA',verificationUrl);
    assert.ok(vContent.html.includes('Verificar correo'));
+   assert.ok(vContent.html.includes('background-color:#7C2FF0'));
+   assert.match(vContent.html, /<a[^>]+href="[^"]+"[^>]+target="_blank"/);
    assert.ok(vContent.html.includes('24 horas'));
    assert.ok(vContent.text.includes(verificationUrl));
    const vInjected=buildVerificationEmail('ANA <img src=x onerror="1">',verificationUrl);
@@ -96,10 +98,11 @@ const { enviarCodigoRecuperacion, enviarCorreoVerificacion } = require('../dist/
     if(String(url)==='https://oauth2.googleapis.com/token')return new Response(JSON.stringify({access_token:'fake',expires_in:3600}),{status:200});
     assert.equal(String(url),'https://gmail.googleapis.com/gmail/v1/users/me/messages/send');
     const mime=Buffer.from(JSON.parse(init.body).raw,'base64url').toString('utf8');
-    assert.match(mime,/multipart\/alternative/);
-    assert.match(mime,/Verificar correo/);
-    assert.match(mime,/verifyEmailToken/);
-    assert.ok(!mime.includes('<img src=x'));
+    const readableMime=mime.replace(/=\r?\n/g,'');
+    assert.match(readableMime,/multipart\/alternative/);
+    assert.match(readableMime,/Verificar correo/);
+    assert.match(readableMime,/verifyEmailToken/);
+    assert.ok(!readableMime.includes('<img src=x'));
     verifySends++;
     return new Response(JSON.stringify({id:'fake'}),{status:200});
    };

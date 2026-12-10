@@ -280,9 +280,11 @@ export const register = async (req: Request, res: Response) => {
 
     return res.status(201).json({
       ok: true,
+      verificationEmailSent,
       ...(verificationEmailSent ? {} : { warning: "VERIFICATION_EMAIL_NOT_SENT" }),
-      message:
-        "Registro creado correctamente. Revise su correo electrónico para verificar la cuenta antes de iniciar sesión.",
+      message: verificationEmailSent
+        ? "Registro creado correctamente. El proveedor aceptó el correo de verificación. Revise su bandeja de entrada y Spam antes de iniciar sesión."
+        : "Registro creado correctamente, pero no pudimos enviar el correo de verificación. Intente reenviarlo.",
       usuario: {
         ruc: contribuyente.ruc,
         razonSocial: contribuyente.razonSocial,

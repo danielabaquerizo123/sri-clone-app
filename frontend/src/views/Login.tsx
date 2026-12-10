@@ -77,7 +77,7 @@ const isValidEmail = (value: string) =>
   value.split("@").length === 2;
 
 export default function LoginView({ onLoginSuccess, verificationNotice }: LoginViewProps) {
-  const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset">(
+  const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset" | "verification">(
     "login"
   );
   const [recoveryAccount, setRecoveryAccount] = useState<RecoveryAccount | null>(null);
@@ -561,15 +561,19 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
       setRegisteredCredentials(credentials);
       const successMessage =
         data.message ||
-        "Registro creado correctamente. Revise su correo electrónico para verificar la cuenta.";
+        "Registro creado correctamente. Verifique su correo antes de iniciar sesión.";
       setRegisterSuccessMessage(
         data.warning === "VERIFICATION_EMAIL_NOT_SENT"
-          ? `${successMessage} No pudimos enviar el correo; podrá reenviarlo desde el inicio de sesión.`
+          ? "Registro creado correctamente, pero no pudimos enviar el correo de verificación. Intente reenviarlo."
           : successMessage
       );
       setRuc(credentials.identificacion);
       setClave("");
       setCiAdicional("");
+      setVerificationPending({ ruc: credentials.identificacion, email: credentials.email });
+      setResendMessage("");
+      setError("");
+      setMode("verification");
       downloadCredentialsTxt(credentials);
     } catch (err: any) {
       setRegisterError(err.message || "No se pudo conectar con el servidor.");
@@ -605,7 +609,25 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
         </section>
         <section className="login-panel" aria-label="Acceso a Tributación">
           <div className="login-panel-content">
-            {mode === "login" ? (
+            {mode === "verification" ? (
+              <>
+                <h1 className="login-title">Verifique su correo</h1>
+                <p role="status" className="login-subtitle">{registerSuccessMessage}</p>
+                <p className="mt-4 text-sm">{verificationPending?.email}</p>
+                {error && <p role="alert" className="mt-4 text-red-200">{error}</p>}
+                {resendMessage && <p role="status" className="mt-4 text-emerald-200">{resendMessage}</p>}
+                <button type="button" onClick={handleResendVerification} disabled={resendLoading}
+                  className="mt-5 w-full rounded-xl bg-violet-600 py-3 font-bold text-white disabled:opacity-60">
+                  {resendLoading ? "Enviando..." : "Reenviar correo de verificación"}
+                </button>
+                {registeredCredentials && <button type="button" onClick={() => downloadCredentialsTxt(registeredCredentials)}
+                  className="mt-4 w-full rounded-xl border border-white/20 py-3 font-bold">
+                  Descargar credenciales TXT
+                </button>}
+                <button type="button" onClick={goToLoginWithRegisteredUser}
+                  className="mt-5 w-full text-sm font-semibold underline">Volver al ingreso</button>
+              </>
+            ) : mode === "login" ? (
               <>
                 <div className="login-form-brand">
                   <LoginBrand />
@@ -627,7 +649,7 @@ Conserve este archivo en un lugar seguro. La clave no podrá recuperarse posteri
                 {verificationPending && (
                   <div role="status" className="mt-5 rounded-xl border border-white/15 bg-white/5 p-3.5 text-sm">
                     <p className="text-violet-100">
-                      Enviamos un enlace de verificación a{" "}
+                      Debe verificar su correo electrónico:{" "}
                       <span className="font-semibold">
                         {verificationPending.email || "su correo electrónico"}
                       </span>
